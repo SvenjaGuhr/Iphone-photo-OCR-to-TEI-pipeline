@@ -712,6 +712,94 @@ def export_alignment(items, out_dir, stem):
 
 
 # ----------------------------------------------------------------------------------------------
+# 9. COMUTE export: one sentence per line (https://www.comute-project.de/)
+# ----------------------------------------------------------------------------------------------
+ABBREVIATIONS = {
+    "sr", "sra", "srta", "sres", "dr", "dra", "dña", "d", "da", "ud", "uds", "vd", "vds", "st", "sto", "sta",
+    "mr", "mrs", "ms", "lic", "prof", "gral", "cap", "pág", "págs", "núm", "etc", "vol", "art", "fig", "p", "a",
+    "m", "hnos", "cía", "ilmo", "excmo", "rvdo",
+    "hr", "fr", "frl", "nr", "s", "bzw", "vgl", "ca", "mme", "mlle", "m", "no", "vs", "ed", "eds",
+}
+_SENT_END = re.compile(r"([.!?…]+[\"»”’)\]]*)(\s+)")
+_OPENERS = "—–-¿¡«“\"'([ "
+
+
+def split_sentences(text):
+    """Rule-based sentence splitting for literary prose (tuned for Spanish typography).
+
+    Splits after . ! ? … (plus closing quotes) when the next word starts with a capital letter, possibly
+    after a dialogue dash, ¿, ¡ or opening quotes. A dash followed by a lowercase word is a dialogue tag
+    (—preguntó …) and stays in the same sentence; abbreviations and single-letter initials do not end one.
+    """
+    out, start = [], 0
+    for m in _SENT_END.finditer(text):
+        rest = text[m.end():].lstrip(_OPENERS)
+        if not rest or not rest[0].isupper():
+            continue
+        if m.group(1).startswith(".") and not m.group(1).startswith(".."):
+            w = re.search(r"(\w+)$", text[start:m.start()])
+            if w and (w.group(1).lower() in ABBREVIATIONS or (len(w.group(1)) == 1 and w.group(1).isupper())):
+                continue
+        seg = text[start:m.end(1)].strip()
+        if seg:
+            out.append(seg)
+        start = m.end()
+    seg = text[start:].strip()
+    if seg:
+        out.append(seg)
+    return out
+
+
+def export_comute(rows, out_dir, stem, chapter_files=True):
+    """Plain-text input for COMUTE (one segment per line) plus a mapping back to paragraphs, pages and photos.
+
+    Paragraphs are split into sentences; headings stay one line each; footnotes and figure descriptions
+    are left out. With chapter_files, one file per chapter is written as well (split at headings), for
+    aligning chapter by chapter.
+    """
+    out = Path(out_dir)
+    lines, chapters = [], []          # chapters: list of lists of line indices
+    for r in rows:
+        if r["type"] not in ("p", "head") or not r["text"]:
+            continue
+        segs = [r["text"]] if r["type"] == "head" else split_sentences(r["text"])
+        if r["type"] == "head" and (not chapters or any(lines[i]["type"] == "p" for i in chapters[-1])):
+            chapters.append([])
+        if not chapters:
+            chapters.append([])
+        for k, s in enumerate(segs, 1):
+            lines.append({"seg_id": f"{r['id']}_s{k:02d}", "unit_id": r["id"], "type": r["type"],
+                          "page_start": r["page_start"], "page_end": r["page_end"], "photos": r["photos"],
+                          "text": re.sub(r"\s+", " ", s)})
+            chapters[-1].append(len(lines) - 1)
+
+    (out / f"{stem}.comute.txt").write_text("\n".join(l["text"] for l in lines) + "\n", encoding="utf-8")
+    for i, l in enumerate(lines, 1):
+        l["line"], l["chapter_file"], l["chapter_line"] = i, "", ""
+    if chapter_files:
+        cdir = out / "comute_chapters"
+        cdir.mkdir(exist_ok=True)
+        for old in cdir.glob(f"{stem}_*.txt"):
+            old.unlink()
+        for n, idx in enumerate(chapters, 1):
+            heads = [lines[i]["text"] for i in idx if lines[i]["type"] == "head"]
+            slug = re.sub(r"[^a-z0-9]+", "-", _fold(heads[-1]))[:40].strip("-") if heads else "text"
+            name = f"{stem}_{n:03d}_{slug}.txt"
+            (cdir / name).write_text("\n".join(lines[i]["text"] for i in idx) + "\n", encoding="utf-8")
+            for k, i in enumerate(idx, 1):
+                lines[i]["chapter_file"], lines[i]["chapter_line"] = name, k
+    fields = ["line", "seg_id", "unit_id", "type", "page_start", "page_end", "photos", "chapter_file",
+              "chapter_line", "text"]
+    with open(out / f"{stem}.comute_map.tsv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, delimiter="\t", extrasaction="ignore")
+        w.writeheader()
+        w.writerows(lines)
+    print(f"COMUTE export: {len(lines)} segments -> {stem}.comute.txt, {stem}.comute_map.tsv"
+          + (f", {len(chapters)} chapter files in comute_chapters/" if chapter_files else ""))
+    return lines
+
+
+# ----------------------------------------------------------------------------------------------
 # Whole run
 # ----------------------------------------------------------------------------------------------
 def build_outputs(pages, out_dir, book, photo_dir):
@@ -726,7 +814,8 @@ def build_outputs(pages, out_dir, book, photo_dir):
     stem = book["id_prefix"]
     (Path(out_dir) / f"{stem}.tei.xml").write_text(tei, encoding="utf-8")
     print(f"TEI written: {stem}.tei.xml")
-    export_alignment(items, out_dir, stem)
+    rows = export_alignment(items, out_dir, stem)
+    export_comute(rows, out_dir, stem)
     supplied = [(p["n"], p["n_display"]) for p in pages
                 if p.get("supplied") and p["n"] not in book["page_n_overrides"]]
     if supplied:

@@ -13,6 +13,9 @@ The pipeline was developed for digitizing photographed print editions of novels 
 | `<id_prefix>.tei.xml` | TEI P5: `<front>` (title page, verso, epigraph), chapters as `<div>` with `<head>`, `xml:id` on every paragraph, `pb/@n` with the printed page number (supplied numbers in square brackets), `fw` for running heads, page numbers and signature marks, `<facsimile>` with one `<surface>` per photo and one `<zone>` per page of a spread |
 | `<id_prefix>.align.tsv`, `.align.jsonl` | one unit per row: `id`, `type` (p, head, note, figure), `page_start`, `page_end`, `photos`, `text`; paragraphs that run across a page break are joined |
 | `<id_prefix>.txt` | plain text, one paragraph per block |
+| `<id_prefix>.comute.txt` | input for [COMUTE](https://www.comute-project.de/): one sentence per line (headings as their own line; footnotes and figure descriptions left out) |
+| `<id_prefix>.comute_map.tsv` | for every line of the COMUTE file: segment ID, paragraph ID, printed pages, photos, chapter file and line |
+| `comute_chapters/` | the same segments split into one file per chapter (at headings), for chapter-by-chapter alignment |
 | `qc.csv` | per page: printed page number, number of characters, repetition score and the reasons a page should be reviewed |
 | `pages.csv`, `pages/`, `ocr/` | page list with the detected mode and layout, the prepared page images, the raw model output per page |
 
@@ -81,6 +84,17 @@ OCR results are cached per page, so interrupted runs resume, and Section 3 can b
 | `settings` | overrides of the defaults in `bookocr.py`, e.g. `{"layout": "spread", "sort_by": "name", "workers": 8}` |
 
 Photos are ordered by their EXIF capture time (falling back to the file name); set `"sort_by": "name"` if that gives the wrong order.
+
+## Alignment with COMUTE
+
+COMUTE (Collation of Multilingual Text) expects plain text with one segment per line. The pipeline writes that file per book, segmented by a rule-based sentence splitter tuned for Spanish typography: it splits after `.`, `!`, `?` or `…` when a capitalized word follows (also after a dialogue dash, `¿`, `¡` or opening quotes), keeps dialogue tags such as *—preguntó la mujer* in their sentence, and does not split after common abbreviations. Example with two translations of the same novel:
+
+```bash
+cd comute-public
+uv run main.py /path/M1945.comute.txt /path/R1962.comute.txt --lang es es -o amber_1945_1962.html
+```
+
+Add `-s` to treat the first file as the master source (for example an original-language text) and align all others to it. For long novels, align chapter files from `comute_chapters/` pair by pair. The line number in each COMUTE file leads back, through `<id_prefix>.comute_map.tsv`, to the paragraph ID, printed page and photo.
 
 ## Quality checks
 
