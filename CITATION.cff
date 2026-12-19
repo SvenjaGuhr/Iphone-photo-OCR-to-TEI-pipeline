@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "iPhone photo OCR to TEI pipeline"
+authors:
+  - family-names: Guhr
+    given-names: Svenja
+type: software
+license: MIT
+repository-code: "https://github.com/SvenjaGuhr/Iphone-photo-OCR-to-TEI-pipeline"
+date-released: 2026-12-19
+keywords:
+  - OCR
+  - TEI
+  - digital humanities
+  - translation alignment
+  - LightOnOCR

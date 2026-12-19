@@ -1,0 +1,19 @@
+{
+  "id_prefix": "BOOK1950",
+  "title": "Title as printed on the title page",
+  "author": "Author Name",
+  "translator": "Translator Name",
+  "pubPlace": "Place",
+  "publisher": "Publisher",
+  "date": "1950",
+  "edition_note": "Edition statement, legal deposit or printer, as printed.",
+  "resp_name": "Your Name",
+  "exclude": [],
+  "front_matter": {
+    "1": "titlePage",
+    "2": "verso",
+    "3": "epigraph"
+  },
+  "page_n_overrides": {},
+  "settings": {}
+}

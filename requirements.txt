@@ -1,0 +1,9 @@
+numpy
+opencv-python-headless
+pillow
+pillow-heif
+openai
+tqdm
+lingua-language-detector
+pandas
+jupyterlab

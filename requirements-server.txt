@@ -1,0 +1,4 @@
+# Pinned as in the LightOnOCR repository: transformers 5.17 breaks the 1B models on vLLM 0.30.0,
+# and vLLM 0.27.1 makes every model loop.
+vllm==0.30.0
+transformers==5.16.1

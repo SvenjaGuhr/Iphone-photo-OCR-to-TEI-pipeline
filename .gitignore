@@ -1,0 +1,33 @@
+# Photos and OCR output (may contain in-copyright text)
+photos/
+ocr_output/
+*.HEIC
+*.heic
+*.jpg
+*.jpeg
+*.png
+*.tif
+*.tiff
+*.tei.xml
+*.align.tsv
+*.align.jsonl
+book.json
+!book.example.json
+
+# Environments and caches
+nb-env/
+vllm-env/
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+*.log
+hf_cache/
+cache/
+
+# Secrets
+*API_Key*
+*.key
+.env
+
+# macOS
+.DS_Store
