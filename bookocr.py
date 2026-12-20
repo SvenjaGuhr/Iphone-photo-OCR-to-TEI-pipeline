@@ -217,12 +217,16 @@ def run_ocr(pages, out_dir, book, base_url="http://127.0.0.1:8010/v1", limit=Non
     except ImportError:
         tqdm = lambda x, **k: x
     s = book["settings"]
-    (Path(out_dir) / "ocr").mkdir(parents=True, exist_ok=True)
+    ocr_dir = Path(out_dir) / "ocr"
+    ocr_dir.mkdir(parents=True, exist_ok=True)
+    todo = pages if limit is None else pages[:limit]
+    if all((ocr_dir / f"{p['key']}.md").exists() and (ocr_dir / f"{p['key']}.json").exists() for p in todo):
+        print(f"All {len(todo)} pages already OCR'd (cache in {ocr_dir}); no server needed.")
+        return []
     model = server_model(base_url)
     grounding = "lightonocr-3" in model.lower()
     print(f"Model: {model} | grounding mode: {grounding}")
     client = OpenAI(base_url=base_url, api_key="EMPTY", timeout=600)
-    todo = pages if limit is None else pages[:limit]
     errors = []
     with ThreadPoolExecutor(s["workers"]) as ex:
         futs = {ex.submit(ocr_page, p, out_dir, client, model, grounding, s): p for p in todo}
