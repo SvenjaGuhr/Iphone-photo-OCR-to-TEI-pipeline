@@ -12,5 +12,6 @@ keywords:
   - OCR
   - TEI
   - digital humanities
-  - translation alignment
+  - sentence segmentation
   - LightOnOCR
+repository-code: "https://github.com/SvenjaGuhr/Forever_Ambar_translation-alignment"

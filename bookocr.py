@@ -712,7 +712,7 @@ def export_alignment(items, out_dir, stem):
 
 
 # ----------------------------------------------------------------------------------------------
-# 9. COMUTE export: one sentence per line (https://www.comute-project.de/)
+# 9. Sentence export: one sentence per line, input for alignment tools (e.g. COMUTE)
 # ----------------------------------------------------------------------------------------------
 ABBREVIATIONS = {
     "sr", "sra", "srta", "sres", "dr", "dra", "dña", "d", "da", "ud", "uds", "vd", "vds", "st", "sto", "sta",
@@ -750,8 +750,8 @@ def split_sentences(text):
     return out
 
 
-def export_comute(rows, out_dir, stem, chapter_files=True):
-    """Plain-text input for COMUTE (one segment per line) plus a mapping back to paragraphs, pages and photos.
+def export_sentences(rows, out_dir, stem, chapter_files=True):
+    """Plain text with one segment per line (input for sentence aligners such as COMUTE) plus a mapping back to paragraphs, pages and photos.
 
     Paragraphs are split into sentences; headings stay one line each; footnotes and figure descriptions
     are left out. With chapter_files, one file per chapter is written as well (split at headings), for
@@ -773,11 +773,11 @@ def export_comute(rows, out_dir, stem, chapter_files=True):
                           "text": re.sub(r"\s+", " ", s)})
             chapters[-1].append(len(lines) - 1)
 
-    (out / f"{stem}.comute.txt").write_text("\n".join(l["text"] for l in lines) + "\n", encoding="utf-8")
+    (out / f"{stem}.sentences.txt").write_text("\n".join(l["text"] for l in lines) + "\n", encoding="utf-8")
     for i, l in enumerate(lines, 1):
         l["line"], l["chapter_file"], l["chapter_line"] = i, "", ""
     if chapter_files:
-        cdir = out / "comute_chapters"
+        cdir = out / "sentence_chapters"
         cdir.mkdir(exist_ok=True)
         for old in cdir.glob(f"{stem}_*.txt"):
             old.unlink()
@@ -790,13 +790,16 @@ def export_comute(rows, out_dir, stem, chapter_files=True):
                 lines[i]["chapter_file"], lines[i]["chapter_line"] = name, k
     fields = ["line", "seg_id", "unit_id", "type", "page_start", "page_end", "photos", "chapter_file",
               "chapter_line", "text"]
-    with open(out / f"{stem}.comute_map.tsv", "w", newline="", encoding="utf-8") as f:
+    with open(out / f"{stem}.sentences_map.tsv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields, delimiter="\t", extrasaction="ignore")
         w.writeheader()
         w.writerows(lines)
-    print(f"COMUTE export: {len(lines)} segments -> {stem}.comute.txt, {stem}.comute_map.tsv"
-          + (f", {len(chapters)} chapter files in comute_chapters/" if chapter_files else ""))
+    print(f"Sentence export: {len(lines)} segments -> {stem}.sentences.txt, {stem}.sentences_map.tsv"
+          + (f", {len(chapters)} chapter files in sentence_chapters/" if chapter_files else ""))
     return lines
+
+
+export_comute = export_sentences  # old name
 
 
 # ----------------------------------------------------------------------------------------------
@@ -815,7 +818,7 @@ def build_outputs(pages, out_dir, book, photo_dir):
     (Path(out_dir) / f"{stem}.tei.xml").write_text(tei, encoding="utf-8")
     print(f"TEI written: {stem}.tei.xml")
     rows = export_alignment(items, out_dir, stem)
-    export_comute(rows, out_dir, stem)
+    export_sentences(rows, out_dir, stem)
     supplied = [(p["n"], p["n_display"]) for p in pages
                 if p.get("supplied") and p["n"] not in book["page_n_overrides"]]
     if supplied:

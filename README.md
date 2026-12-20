@@ -1,141 +1,64 @@
-# iPhone photo OCR to TEI pipeline
+# COMUTE - collation of multilingual texts
 
-A pipeline that turns smartphone photos of printed book pages into a TEI P5 edition and a paragraph-level export for translation alignment. OCR is done by [LightOnOCR-3](https://huggingface.co/blog/lightonai/lightonocr-3) (open weights, Apache 2.0), served locally with [vLLM](https://github.com/vllm-project/vllm) or any other OpenAI-compatible server.
+This is the public repository for the [COMUTE project](https://www.comute-project.de/).
 
-You point the pipeline at a folder of photos. For every photo it decides by itself (1) whether it is in color or grayscale, with grayscale photos getting a mild contrast enhancement (CLAHE), and (2) whether it shows one page or a two-page spread; spreads are split at the detected gutter. After OCR it detects the language of the text and writes TEI, plain text and an alignment export in which every paragraph carries a stable ID, its printed page numbers and the photo it comes from.
+## Installation
 
-The pipeline was developed for digitizing photographed print editions of novels in Spanish and has been used on full books (about 700 to 780 pages each) with color single-page photos as well as grayscale two-page spreads.
+We *highly* recommend using [**uv**](https://docs.astral.sh/uv/) to manage all required dependencies and run the project 
+(uv will also install the correct python version without messing with your system). 
 
-## What you get
+### Installing uv
 
-| file | content |
-|---|---|
-| `<id_prefix>.tei.xml` | TEI P5: `<front>` (title page, verso, epigraph), chapters as `<div>` with `<head>`, `xml:id` on every paragraph, `pb/@n` with the printed page number (supplied numbers in square brackets), `fw` for running heads, page numbers and signature marks, `<facsimile>` with one `<surface>` per photo and one `<zone>` per page of a spread |
-| `<id_prefix>.align.tsv`, `.align.jsonl` | one unit per row: `id`, `type` (p, head, note, figure), `page_start`, `page_end`, `photos`, `text`; paragraphs that run across a page break are joined |
-| `<id_prefix>.txt` | plain text, one paragraph per block |
-| `<id_prefix>.comute.txt` | input for [COMUTE](https://www.comute-project.de/): one sentence per line (headings as their own line; footnotes and figure descriptions left out) |
-| `<id_prefix>.comute_map.tsv` | for every line of the COMUTE file: segment ID, paragraph ID, printed pages, photos, chapter file and line |
-| `comute_chapters/` | the same segments split into one file per chapter (at headings), for chapter-by-chapter alignment |
-| `qc.csv` | per page: printed page number, number of characters, repetition score and the reasons a page should be reviewed |
-| `pages.csv`, `pages/`, `ocr/` | page list with the detected mode and layout, the prepared page images, the raw model output per page |
-
-The text is kept diplomatic: historical spellings, accents and punctuation are transcribed as printed. Words hyphenated at line ends are rejoined; words hyphenated across a page break are joined and marked with `pb/@break="no"`. Line breaks within paragraphs are not recorded.
-
-## Requirements
-
-- A machine with an NVIDIA GPU for the model server. The 4B model runs comfortably on a 24 GB card or larger (tested on an NVIDIA L40S, 46 GB); `LightOnOCR-3-0.8B` fits on smaller cards.
-- Python 3.10 or later.
-- Two separate Python environments are recommended: one for the vLLM server (`requirements-server.txt`) and one for the pipeline and notebook (`requirements.txt`).
-
-## Setup
-
-**1. Model server** (in its own environment, ideally inside `tmux`):
-
+Follow the uv installation guide at [https://docs.astral.sh/uv/getting-started/installation/](https://docs.astral.sh/uv/getting-started/installation/)
+or simply run:
 ```bash
-python3 -m venv vllm-env && source vllm-env/bin/activate
-pip install -r requirements-server.txt
-
-export HF_HOME=/path/with/space/hf_cache            # model download, about 10 GB
-export XDG_CACHE_HOME=/path/with/space/cache        # compile caches
-export VLLM_CACHE_ROOT=/path/with/space/cache/vllm
-export VLLM_USE_FLASHINFER_SAMPLER=0                # see Troubleshooting
-
-CUDA_VISIBLE_DEVICES=0 vllm serve lightonai/LightOnOCR-3-4B --port 8010 \
-  --limit-mm-per-prompt '{"image": 1}' --max-model-len 18000 \
-  --default-chat-template-kwargs '{"enable_thinking": false}' \
-  --mm-processor-cache-gb 0 --no-enable-prefix-caching --gpu-memory-utilization 0.5
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-The flags follow the [LightOnOCR repository](https://github.com/lightonai/LightOnOCR), which pins vLLM 0.30.0 with transformers 5.16.1. `--gpu-memory-utilization 0.5` leaves room for other users on a shared GPU. Check that the server is up with `curl -s http://127.0.0.1:8010/v1/models`.
 
-**2. Pipeline environment:**
+### Installing dependencies
 
-```bash
-python3 -m venv nb-env && source nb-env/bin/activate
-pip install -r requirements.txt
-```
-
-## Usage
-
-Put the photos of one book into a folder of their own (JPEG, PNG, TIFF or HEIC). Copy `book.example.json` into that folder as `book.json` and fill in the bibliographic details; if there is no `book.json`, the first run writes a template.
-
-**Notebook:** open `book_ocr_pipeline.ipynb`, set `PHOTO_DIR`, and run the sections in order: (1) analyze and prepare the photos, (2) OCR, first as a pilot on 15 pages, then on the whole book, (3) language detection, quality check, TEI and alignment export, (4) review of flagged pages next to their photo.
-
-**Command line:**
+To automatically create a virtual environment, install the correct python version and all dependencies, 
+check out the project repository and run the `uv sync` command from the project folder:
 
 ```bash
-python bookocr.py photos/my_book --limit 15     # pilot
-python bookocr.py photos/my_book                # whole book
-python bookocr.py photos/my_book --base-url http://127.0.0.1:1234/v1   # e.g. an LM Studio server
-```
-
-OCR results are cached per page, so interrupted runs resume, and Section 3 can be rerun after editing `book.json` or correcting a page in `ocr/` without calling the model again.
-
-### `book.json`
-
-| key | meaning |
-|---|---|
-| `id_prefix` | prefix of all IDs and output file names, e.g. `R1962` |
-| `title`, `author`, `translator`, `pubPlace`, `publisher`, `date`, `edition_note` | go into the TEI header; author, title and publisher are also used to recognize the parts of the title page |
-| `resp_name` | person responsible for OCR and encoding |
-| `exclude` | photo file names to skip, e.g. duplicates |
-| `front_matter` | page numbers `n` (see `pages.csv`) of front-matter pages and their type: `titlePage`, `verso` or `epigraph` |
-| `page_n_overrides` | manual `pb/@n` per page, e.g. `{"16": "[21]"}`; an empty string removes the number |
-| `settings` | overrides of the defaults in `bookocr.py`, e.g. `{"layout": "spread", "sort_by": "name", "workers": 8}` |
-
-Photos are ordered by their EXIF capture time (falling back to the file name); set `"sort_by": "name"` if that gives the wrong order.
-
-## Alignment with COMUTE
-
-COMUTE (Collation of Multilingual Text) expects plain text with one segment per line. The pipeline writes that file per book, segmented by a rule-based sentence splitter tuned for Spanish typography: it splits after `.`, `!`, `?` or `…` when a capitalized word follows (also after a dialogue dash, `¿`, `¡` or opening quotes), keeps dialogue tags such as *—preguntó la mujer* in their sentence, and does not split after common abbreviations. Example with two translations of the same novel:
-
-```bash
+git clone https://gitlab.informatik.uni-halle.de/hesse/comute-public.git
 cd comute-public
-uv run main.py /path/M1945.comute.txt /path/R1962.comute.txt --lang es es -o amber_1945_1962.html
+uv sync
 ```
 
-Add `-s` to treat the first file as the master source (for example an original-language text) and align all others to it. For long novels, align chapter files from `comute_chapters/` pair by pair. The line number in each COMUTE file leads back, through `<id_prefix>.comute_map.tsv`, to the paragraph ID, printed page and photo.
+## Run comute-public
 
-## Quality checks
-
-`qc.csv` flags pages whose output hit the token limit, whose output is repetitive, that contain much less text than a typical page (front matter and heading-only pages excepted), or whose detected language differs from the book's. Two further checks have proven useful in practice:
-
-1. **Supplied page numbers.** Pages without a recognized printed number get one from a directly neighboring page, in brackets. Unphotographed blank pages make this ambiguous next to half-title pages; check those against the book and set them in `page_n_overrides`.
-2. **Spot checks against the photos**, particularly at curved lines near the spine and on faded pages.
-
-## Troubleshooting
-
-- **`nvcc fatal: Unknown option '--compress-mode=size'` / `Ninja build failed` when starting vLLM.** FlashInfer tries to compile a sampling kernel with a system CUDA compiler that is too old. `export VLLM_USE_FLASHINFER_SAMPLER=0` makes vLLM use its built-in sampler.
-- **Home directory full or slow.** Point `HF_HOME`, `XDG_CACHE_HOME` and `VLLM_CACHE_ROOT` to a disk with space.
-- **Port already in use.** Choose another port for vLLM (and set `BASE_URL` / `--base-url`) or for Jupyter.
-- **Jupyter kernel status "Unknown" through an SSH tunnel.** Reselect the kernel (Kernel → Change Kernel) or use another browser.
-
-## Limitations
-
-- Italics are encoded only where the model marks them, which it does inconsistently.
-- Running heads and page numbers are taken from the model's layout labels (grounding mode); the plain-text fallback for other models uses heuristics.
-- The front matter has to be identified by hand in `book.json`.
-- The pipeline has been tested on twentieth-century Spanish prints. Blackletter (Fraktur) and handwriting have not been evaluated.
-- OCR output is not proofread. For alignment studies in which omissions matter, check differences against the photos before interpreting them.
-
-## Copyright
-
-This repository contains code only. Photos, OCR output and TEI files of in-copyright books belong in private storage; `.gitignore` excludes the usual locations.
-
-## Testing
-
-`tests/smoke_test.py` runs the whole pipeline on generated page images against a small stand-in for the model server, so it needs no GPU:
+Use `uv run` to execute the main.py file without needing to manually activate a virtual environment, etc.
 
 ```bash
-python tests/smoke_test.py
+uv run main.py examples/mini/doc1.txt examples/mini/doc2.txt examples/mini/doc3.txt
 ```
 
-## Credits
+This will run the alignment on the three input documents (`doc1-3.txt` from the `examples/mini` folder) and generate an HTML output file `output.html` containing the alignment table.
 
-- LightOnOCR-3 by LightOn (Apache 2.0): https://huggingface.co/blog/lightonai/lightonocr-3
-- vLLM: https://github.com/vllm-project/vllm
-- Language detection: [Lingua](https://github.com/pemistahl/lingua-py)
+Use `uv run main.py --help` to see all available options.
 
-## Citation
+```txt
+usage: main.py [-h] [--lang [{en,de,fr,it,es,no,pl,ca,el,sv,pt,hu,fi,nl,eo,ru,hi,sa} ...]] [-s] [-t TEMP_DIR] [-o OUTPUT] [-f] input [input ...]
 
-See `CITATION.cff`.
+COMUTE: collation of multilingual texts
+
+positional arguments:
+  input                 Input text files to align (at least 2).
+
+options:
+  -h, --help            show this help message and exit
+  --lang [{en,de,fr,it,es,no,pl,ca,el,sv,pt,hu,fi,nl,eo,ru,hi,sa} ...]
+                        Provide languages for the input documents.
+  -s, --single          Enable single source alignment-mode. Treats the first input doc as the master source and aligns all remaining docs to this one.
+  -t TEMP_DIR, --temp_dir TEMP_DIR
+                        Manually specify temporary working directory (default ./tmp)
+  -o OUTPUT, --output OUTPUT
+                        Manually specify output file (default ./output.html)
+  -f, --force           Enable force mode to overwrite existing files.
+```
+
+Input documents must be plain text (no XML, PDF, DOCX, etc.), containing one segment (i.e. sentence) per line. 
+The alignment is calculated based on the given segmentation. If your documents still require segmentation, 
+you can use tools like [spaCy](https://spacy.io/) to do so beforehand.
