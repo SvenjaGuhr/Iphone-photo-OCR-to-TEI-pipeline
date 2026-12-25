@@ -91,6 +91,19 @@ Photos are ordered by their EXIF capture time (falling back to the file name); s
 
 Many alignment tools expect plain text with one segment per line. The pipeline writes that file per book, segmented by a rule-based sentence splitter tuned for Spanish typography: it splits after `.`, `!`, `?` or `…` when a capitalized word follows (also after a dialogue dash, `¿`, `¡` or opening quotes), keeps dialogue tags such as *—preguntó la mujer* in their sentence, and does not split after common abbreviations. The line number in `<id_prefix>.sentences.txt` leads back, through `<id_prefix>.sentences_map.tsv`, to the paragraph ID, printed page and photo, so any alignment result can be checked against the scan.
 
+## Correcting headings
+
+The OCR occasionally misreads a chapter heading ("CAPÍTULO L.VII") or takes a short line for a heading (a one-word exclamation set on its own line), which then opens a new `<div>` and a new chapter file. Both can be fixed in `book.json` without new OCR, matched on the exact heading text:
+
+```json
+"corrections": {
+  "heading_text": {"CAPÍTULO L.VII": "CAPÍTULO LVII"},
+  "not_headings": ["—¡Mamá!"]
+}
+```
+
+The next build applies them and reports any entry that did not match a heading.
+
 ## Cropping the facing page
 
 Single-page photos often catch a strip of the facing page at the image edge. The OCR reads its line beginnings or ends as short text blocks ("te, corri", "manti"), which then end up in the text. Every build lists such blocks in `edge_fragments.tsv`: blocks that lie entirely outside the page's text column and touch the image edge. To remove them at the source, crop the affected pages and OCR them again:

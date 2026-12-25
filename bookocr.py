@@ -57,6 +57,10 @@ BOOK_TEMPLATE = {
     "exclude": [],                 # photo file names to skip, e.g. duplicates
     "front_matter": {},            # {"1": "titlePage", "2": "verso", "3": "epigraph"} by page number in pages.csv
     "page_n_overrides": {},        # {"4": "[7]"}
+    "corrections": {               # fixes of the OCR structure, matched on the exact heading text:
+        "heading_text": {},        #   {"CAPÍTULO L.VII": "CAPÍTULO LVII"}: correct a heading
+        "not_headings": [],        #   ["—¡Mamá!"]: a line wrongly read as a heading becomes a paragraph
+    },
     "crop": {},                    # {"IMG_1930-S": [0, 0, 905, 1000]}: page area to keep, 0-1000 of the
                                    # uncropped page; written by --suggest-crops, can be edited by hand
     "settings": {},                # overrides of DEFAULTS, e.g. {"layout": "spread"}
@@ -75,6 +79,7 @@ def load_book(photo_dir):
     book["front_matter"] = {int(k): v for k, v in book["front_matter"].items()}
     book["page_n_overrides"] = {int(k): v for k, v in book["page_n_overrides"].items()}
     book["crop"] = {k: tuple(int(x) for x in v) for k, v in book.get("crop", {}).items()}
+    book["corrections"] = dict(BOOK_TEMPLATE["corrections"], **book.get("corrections", {}))
     return book
 
 
@@ -601,6 +606,28 @@ def block_kind(b):
     return "p"
 
 
+def apply_corrections(pages, book):
+    """Corrections from book.json: fix heading texts, turn false headings into paragraphs."""
+    fix = {nfc(k).strip(): v for k, v in book["corrections"]["heading_text"].items()}
+    demote = {nfc(t).strip() for t in book["corrections"]["not_headings"]}
+    used = set()
+    for p in pages:
+        for b in p.get("blocks") or []:
+            if block_kind(b) != "head":
+                continue
+            t = nfc(b["text"]).lstrip("# ").strip()
+            if t in demote:
+                b["label"], b["text"] = "text", t
+                used.add(t)
+            elif t in fix:
+                b["text"] = fix[t]
+                used.add(t)
+    for t in (set(fix) | demote) - used:
+        print(f"Correction not applied (no heading reads exactly {t!r}); check the text in book.json.")
+    if used:
+        print(f"Corrections applied: {len(used)} of {len(set(fix) | demote)}")
+
+
 def assemble(pages, book):
     """Sequence of ('front', page, kind) | ('pb', page) | ('unit', unit)."""
     items, cur, prev_page = [], None, None
@@ -943,6 +970,7 @@ export_comute = export_sentences  # old name
 def build_outputs(pages, out_dir, book, photo_dir):
     """Steps 3-8 on already OCR'd pages: parse, numbers, language, QC, TEI, alignment export."""
     parse_pages(pages, out_dir, book["settings"]["drop_edge_fragments"])
+    apply_corrections(pages, book)
     page_numbers(pages, book)
     lang = detect_language(pages, book)
     quality_report(pages, out_dir, lang[0], book["front_matter"])
