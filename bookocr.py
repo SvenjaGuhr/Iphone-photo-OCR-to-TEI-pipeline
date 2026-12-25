@@ -45,6 +45,8 @@ DEFAULTS = {
     "workers": 16,
     "max_tokens": 4000,
     "temperature": 0.1,
+    "drop_edge_fragments": False,  # True: drop text blocks of the facing page caught at the photo edge
+                                   # (default: only report them; crop with --suggest-crops instead)
 }
 
 BOOK_TEMPLATE = {
@@ -55,6 +57,8 @@ BOOK_TEMPLATE = {
     "exclude": [],                 # photo file names to skip, e.g. duplicates
     "front_matter": {},            # {"1": "titlePage", "2": "verso", "3": "epigraph"} by page number in pages.csv
     "page_n_overrides": {},        # {"4": "[7]"}
+    "crop": {},                    # {"IMG_1930-S": [0, 0, 905, 1000]}: page area to keep, 0-1000 of the
+                                   # uncropped page; written by --suggest-crops, can be edited by hand
     "settings": {},                # overrides of DEFAULTS, e.g. {"layout": "spread"}
 }
 
@@ -70,6 +74,7 @@ def load_book(photo_dir):
     book["settings"] = dict(DEFAULTS, **book.get("settings", {}))
     book["front_matter"] = {int(k): v for k, v in book["front_matter"].items()}
     book["page_n_overrides"] = {int(k): v for k, v in book["page_n_overrides"].items()}
+    book["crop"] = {k: tuple(int(x) for x in v) for k, v in book.get("crop", {}).items()}
     return book
 
 
@@ -147,6 +152,22 @@ def prepare_pages(photo_dir, out_dir, book, verbose=True):
         for side, box in regions:
             key = f"{path.stem}-{side}"
             out = prep / f"{key}.jpg"
+            crop = book["crop"].get(key)
+            if crop:                                   # 0-1000 of the region -> photo pixels
+                w, h = box[2] - box[0], box[3] - box[1]
+                box = (box[0] + round(w * crop[0] / 1000), box[1] + round(h * crop[1] / 1000),
+                       box[0] + round(w * crop[2] / 1000), box[1] + round(h * crop[3] / 1000))
+            marker = prep / f"{key}.crop"
+            stamp = json.dumps(list(crop)) if crop else None
+            old = marker.read_text() if marker.exists() else None
+            if stamp != old:                           # crop added, changed or removed
+                out.unlink(missing_ok=True)
+                for ext in (".md", ".json"):
+                    (Path(out_dir) / "ocr" / f"{key}{ext}").unlink(missing_ok=True)
+                if stamp:
+                    marker.write_text(stamp)
+                else:
+                    marker.unlink(missing_ok=True)
             if not out.exists():
                 part = img.crop(box)
                 if info["mode"] == "grayscale":
@@ -157,7 +178,8 @@ def prepare_pages(photo_dir, out_dir, book, verbose=True):
                 part.thumbnail((s["longest_edge"], s["longest_edge"]), Image.LANCZOS)
                 part.save(out, "JPEG", quality=s["jpeg_quality"])
             pages.append({"n": len(pages) + 1, "key": key, "photo": info["photo"], "side": side,
-                          "box": box, "mode": info["mode"], "layout": info["layout"], "image": str(out)})
+                          "box": box, "mode": info["mode"], "layout": info["layout"], "image": str(out),
+                          "crop": crop})
     with open(Path(out_dir) / "pages.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["n", "key", "photo", "side", "mode", "layout"], extrasaction="ignore")
         w.writeheader()
@@ -304,7 +326,29 @@ def _plain_blocks(raw, heads, edge=2):
     return [{"label": "text", "text": p} for p in paras], fw, num
 
 
-def parse_pages(pages, out_dir):
+def _edge_fragments(g, wide=300, margin=10, edge=10):
+    """Indices of grounding blocks that are fragments of the neighboring page.
+
+    A single-page photo often catches the line beginnings or ends of the facing page at the image
+    edge; the OCR reads them as narrow text blocks ("te, corri", "manti"). A block counts as such a
+    fragment if it lies entirely outside the page's text column (taken from the wide blocks) and
+    touches the left or right image edge. Coordinates are 0-1000.
+    """
+    cols = sorted((b["bbox"][0], b["bbox"][2]) for b in g
+                  if b["label"].rstrip("+") not in FW_LABELS and b["bbox"][2] - b["bbox"][0] >= wide)
+    if not cols:
+        return set()
+    left = sorted(c[0] for c in cols)[len(cols) // 2]
+    right = sorted(c[1] for c in cols)[len(cols) // 2]
+    drop = set()
+    for i, b in enumerate(g):
+        x1, _, x2, _ = b["bbox"]
+        if (x1 >= right - margin and x2 >= 1000 - edge) or (x2 <= left + margin and x1 <= edge):
+            drop.add(i)
+    return drop
+
+
+def parse_pages(pages, out_dir, drop_edge_fragments=False):
     """Attach blocks, page furniture (fw) and printed page number to every OCR'd page."""
     ocr_dir = Path(out_dir) / "ocr"
     raws = {p["key"]: nfc((ocr_dir / f"{p['key']}.md").read_text(encoding="utf-8"))
@@ -323,6 +367,11 @@ def parse_pages(pages, out_dir):
             p["blocks"], p["fw"], p["num"] = _plain_blocks(raw, heads)
             p["num_place"] = None
             continue
+        frag = _edge_fragments(g)
+        p["edge_fragments"] = [g[i]["text"] for i in sorted(frag)]
+        p["edge_boxes"] = [g[i]["bbox"] for i in sorted(frag)]
+        if drop_edge_fragments:
+            g = [b for i, b in enumerate(g) if i not in frag]
         blocks, fw = [], []
         for b in g:
             lab, t = b["label"].rstrip("+"), IMG_REF_RE.sub("", b["text"]).strip()
@@ -353,6 +402,16 @@ def parse_pages(pages, out_dir):
         p["num"] = chosen["text"].strip(" .-–—") if chosen else None
         p["num_place"] = chosen["place"] if chosen else None
         p["_chosen"] = chosen
+    frag = [(p["key"], len(p["edge_fragments"])) for p in pages if p.get("edge_fragments")]
+    if frag:
+        what = "removed" if drop_edge_fragments else "found (kept in the text; crop with --suggest-crops)"
+        print(f"Edge fragments of neighboring pages {what}: {sum(n for _, n in frag)} blocks on "
+              f"{len(frag)} pages (edge_fragments.tsv)")
+        with open(Path(out_dir) / "edge_fragments.tsv", "w", encoding="utf-8") as f:
+            f.write("page\tphoto\ttext\n")
+            for q in pages:
+                for t in q.get("edge_fragments", []):
+                    f.write(f"{q['n']}\t{q['photo']}\t{' '.join(t.split())}\n")
     return pages
 
 
@@ -883,7 +942,7 @@ export_comute = export_sentences  # old name
 # ----------------------------------------------------------------------------------------------
 def build_outputs(pages, out_dir, book, photo_dir):
     """Steps 3-8 on already OCR'd pages: parse, numbers, language, QC, TEI, alignment export."""
-    parse_pages(pages, out_dir)
+    parse_pages(pages, out_dir, book["settings"]["drop_edge_fragments"])
     page_numbers(pages, book)
     lang = detect_language(pages, book)
     quality_report(pages, out_dir, lang[0], book["front_matter"])
@@ -903,6 +962,48 @@ def build_outputs(pages, out_dir, book, photo_dir):
     return items, lang
 
 
+def suggest_crops(photo_dir, out_dir=None, gap=5):
+    """Crop pages that show fragments of the facing page, so they can be OCR'd again.
+
+    Uses the block coordinates of the existing OCR: on each page with edge fragments, the kept area
+    ends just inside the innermost fragment. The crops are written to book.json ("crop", editable),
+    the page images are regenerated and their OCR results deleted, so the next normal run OCRs exactly
+    these pages again. The original photos are not changed.
+    """
+    photo_dir = Path(photo_dir)
+    out_dir = Path(out_dir or Path("ocr_output") / photo_dir.name)
+    book = load_book(photo_dir)
+    pages = prepare_pages(photo_dir, out_dir, book, verbose=False)
+    parse_pages(pages, out_dir)
+    new = {}
+    for p in pages:
+        boxes = p.get("edge_boxes") or []
+        if not boxes:
+            continue
+        right = [b[0] for b in boxes if b[2] >= 990]
+        left = [b[2] for b in boxes if b[0] <= 10]
+        rel = (max(left) + gap if left else 0, 0, min(right) - gap if right else 1000, 1000)
+        old = p.get("crop") or (0, 0, 1000, 1000)          # compose with an existing crop
+        w, h = old[2] - old[0], old[3] - old[1]
+        new[p["key"]] = [old[0] + round(w * rel[0] / 1000), old[1] + round(h * rel[1] / 1000),
+                         old[0] + round(w * rel[2] / 1000), old[1] + round(h * rel[3] / 1000)]
+    if not new:
+        print("No edge fragments found; nothing to crop.")
+        return {}
+    f = photo_dir / "book.json"
+    bj = json.loads(f.read_text(encoding="utf-8"))
+    bj.setdefault("crop", {}).update(new)
+    f.write_text(json.dumps(bj, indent=2, ensure_ascii=False), encoding="utf-8")
+    prepare_pages(photo_dir, out_dir, load_book(photo_dir), verbose=False)
+    print(f"Cropped {len(new)} pages (book.json \"crop\"); new page images in {out_dir / 'pages'}.")
+    for k, v in list(new.items())[:10]:
+        print(f"  {k}: keep {v}")
+    if len(new) > 10:
+        print(f"  ... and {len(new) - 10} more")
+    print("Check a few of these images, then run the pipeline as usual: only these pages are OCR'd again.")
+    return new
+
+
 def run(photo_dir, out_dir=None, base_url="http://127.0.0.1:8010/v1", limit=None):
     photo_dir = Path(photo_dir)
     out_dir = Path(out_dir or Path("ocr_output") / photo_dir.name)
@@ -920,5 +1021,10 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=None)
     ap.add_argument("--base-url", default="http://127.0.0.1:8010/v1")
     ap.add_argument("--limit", type=int, default=None, help="OCR only the first N pages (pilot)")
+    ap.add_argument("--suggest-crops", action="store_true",
+                    help="crop pages showing fragments of the facing page (from the existing OCR), then stop")
     a = ap.parse_args()
-    run(a.photo_dir, a.out, a.base_url, a.limit)
+    if a.suggest_crops:
+        suggest_crops(a.photo_dir, a.out)
+    else:
+        run(a.photo_dir, a.out, a.base_url, a.limit)

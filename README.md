@@ -17,6 +17,7 @@ The pipeline was developed for digitizing photographed print editions of novels 
 | `<id_prefix>.sentences_map.tsv` | for every line of the sentence file: segment ID, paragraph ID, printed pages, photos, chapter file and line |
 | `sentence_chapters/` | the same segments split into one file per chapter (at headings), for chapter-by-chapter alignment |
 | `qc.csv` | per page: printed page number, number of characters, repetition score and the reasons a page should be reviewed |
+| `edge_fragments.tsv` | text blocks that are fragments of the facing page caught at the edge of a photo (line beginnings or ends such as "te, corri"); see "Cropping the facing page" |
 | `page_check.csv` | gaps and irregularities in the printed page numbers: missing pages, misread numbers, blank pages to confirm (see Quality checks) |
 | `pages.csv`, `pages/`, `ocr/` | page list with the detected mode and layout, the prepared page images, the raw model output per page |
 
@@ -89,6 +90,16 @@ Photos are ordered by their EXIF capture time (falling back to the file name); s
 ## Sentence segmentation for alignment
 
 Many alignment tools expect plain text with one segment per line. The pipeline writes that file per book, segmented by a rule-based sentence splitter tuned for Spanish typography: it splits after `.`, `!`, `?` or `…` when a capitalized word follows (also after a dialogue dash, `¿`, `¡` or opening quotes), keeps dialogue tags such as *—preguntó la mujer* in their sentence, and does not split after common abbreviations. The line number in `<id_prefix>.sentences.txt` leads back, through `<id_prefix>.sentences_map.tsv`, to the paragraph ID, printed page and photo, so any alignment result can be checked against the scan.
+
+## Cropping the facing page
+
+Single-page photos often catch a strip of the facing page at the image edge. The OCR reads its line beginnings or ends as short text blocks ("te, corri", "manti"), which then end up in the text. Every build lists such blocks in `edge_fragments.tsv`: blocks that lie entirely outside the page's text column and touch the image edge. To remove them at the source, crop the affected pages and OCR them again:
+
+```bash
+python bookocr.py photos/my_book --suggest-crops
+```
+
+This computes, from the block coordinates of the existing OCR, a crop for each affected page that ends just inside the innermost fragment, writes it to `book.json` under `"crop"` (page key and area to keep, 0–1000 of the page; can be edited by hand), regenerates the page images in `pages/` and deletes their OCR results. Check a few of the cropped images, then run the pipeline as usual: only these pages are OCR'd again. The original photos are not changed; removing an entry from `"crop"` restores the full page (and OCRs it again). Run `--suggest-crops` once more afterwards to confirm that no fragments remain. Alternatively, `"settings": {"drop_edge_fragments": true}` drops the detected blocks from the text without cropping.
 
 ## Quality checks
 
