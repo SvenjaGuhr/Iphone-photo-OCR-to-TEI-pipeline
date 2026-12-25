@@ -95,9 +95,10 @@ def main():
             "new chapter starts a new div": "<head xml:id" in tei and tei.count("<div>") == 2,
             "zones for the spread": 'xml:id="s_IMG_0003_L"' in tei,
             "alignment export written": (out / "TEST.align.tsv").exists(),
-            "COMUTE export: dialogue tag kept in sentence": "—¿Quién está ahí? —preguntó la mujer." in
-                (out / "TEST.comute.txt").read_text(encoding="utf-8").splitlines(),
-            "COMUTE chapter files": len(list((out / "comute_chapters").glob("TEST_*.txt"))) >= 2,
+            "page sequence check written": (out / "page_check.csv").exists(),
+            "sentence export: dialogue tag kept in sentence": "—¿Quién está ahí? —preguntó la mujer." in
+                (out / "TEST.sentences.txt").read_text(encoding="utf-8").splitlines(),
+            "sentence chapter files": len(list((out / "sentence_chapters").glob("TEST_*.txt"))) >= 2,
         }
     srv.shutdown()
     for name, ok in checks.items():

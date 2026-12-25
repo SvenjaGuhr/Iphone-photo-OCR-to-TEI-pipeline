@@ -385,6 +385,78 @@ def page_numbers(pages, book):
     return pages
 
 
+def page_sequence_check(pages, out_dir, photo_dir=None):
+    """Check that the printed page numbers run without gaps; writes page_check.csv.
+
+    Compares each numbered page with the next numbered one (unnumbered pages are skipped):
+      missing      the number jumps by more than one: pages are probably not photographed
+                   (a jump of two next to a supplied number [n] counts as blank instead);
+      blank?       a jump of two next to a supplied or overridden number, typically the unphotographed
+                   blank verso of a half-title; worth a look, usually fine;
+      misread?     a single number that does not fit between two neighbours that do (503, 304, 505):
+                   usually an OCR error in the page number; fix with page_n_overrides;
+      out_of_order the number goes down or repeats: photos in the wrong order, or a misread number.
+    Pages in between that have no number at all are taken into account.
+    For each jump, photo numbers (IMG_1234) that are skipped between the two photos are listed,
+    which helps to find the missing files on the phone.
+    """
+    seq = []                                       # (number, display, page, position in pages)
+    for i, p in enumerate(pages):
+        d = p.get("n_display") or ""
+        digits = re.sub(r"\D", "", d)
+        if digits:
+            seq.append((int(digits), d, p, i))
+    existing = set()
+    if photo_dir:
+        for f in Path(photo_dir).iterdir():
+            m = re.match(r"(\D*)(\d+)", f.stem)
+            if m:
+                existing.add(int(m.group(2)))
+    rows = []
+    # a single number that does not fit between two neighbours that do fit (503, 304, 505) is a misread
+    misread = {k for k in range(1, len(seq) - 1)
+               if seq[k + 1][0] == seq[k - 1][0] + 2 and seq[k][0] != seq[k - 1][0] + 1}
+    for k in sorted(misread):
+        n, d, p, _ = seq[k]
+        rows.append({"kind": "misread?", "from_page": d, "to_page": str(seq[k - 1][0] + 1), "missing_pages": 0,
+                     "from_photo": p["photo"], "to_photo": p["photo"],
+                     "skipped_photo_numbers": "", "position": p.get("n", "")})
+    seq = [x for k, x in enumerate(seq) if k not in misread]
+    for (a, da, pa, ia), (b, db, pb, ib) in zip(seq, seq[1:]):
+        unnumbered = ib - ia - 1                  # pages in between without any number
+        if b == a + 1 + unnumbered:
+            continue
+        bracketed = da.startswith("[") or db.startswith("[")
+        gap = b - a - 1 - unnumbered
+        kind = "out_of_order" if b <= a else "blank?" if gap == 1 and bracketed else "missing"
+        skipped = ""
+        ma, mb = (re.match(r"(\D*)(\d+)", Path(x["photo"]).stem) for x in (pa, pb))
+        if ma and mb and ma.group(1) == mb.group(1) and 1 < int(mb.group(2)) - int(ma.group(2)) < 50:
+            skipped = " ".join(f"{ma.group(1)}{k}" for k in range(int(ma.group(2)) + 1, int(mb.group(2)))
+                               if k not in existing)
+        rows.append({"kind": kind, "from_page": da, "to_page": db, "missing_pages": max(gap, 0),
+                     "from_photo": pa["photo"], "to_photo": pb["photo"], "skipped_photo_numbers": skipped,
+                     "position": ""})
+    with open(Path(out_dir) / "page_check.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["kind", "from_page", "to_page", "missing_pages", "from_photo",
+                                          "to_photo", "skipped_photo_numbers", "position"])
+        w.writeheader()
+        w.writerows(rows)
+    c = Counter(r["kind"] for r in rows)
+    n_missing = sum(r["missing_pages"] for r in rows if r["kind"] == "missing")
+    print(f"Page sequence: {len(seq)} numbered pages, {seq[0][1] if seq else '-'} to {seq[-1][1] if seq else '-'} | "
+          f"missing: {c['missing']} gaps ({n_missing} pages), misread?: {c['misread?']}, blank?: {c['blank?']}, "
+          f"out of order: {c['out_of_order']} (page_check.csv)")
+    for r in rows:
+        if r["kind"] == "misread?":
+            print(f"  misread?: page {r['position']} ({r['from_photo']}) reads {r['from_page']}, expected "
+                  f"{r['to_page']}; fix with \"page_n_overrides\": {{\"{r['position']}\": \"{r['to_page']}\"}}")
+        elif r["kind"] != "blank?":
+            extra = f"; photo numbers skipped: {r['skipped_photo_numbers']}" if r["skipped_photo_numbers"] else ""
+            print(f"  {r['kind']}: {r['from_page']} -> {r['to_page']} ({r['from_photo']} -> {r['to_photo']}{extra})")
+    return rows
+
+
 # ----------------------------------------------------------------------------------------------
 # 4. Language detection
 # ----------------------------------------------------------------------------------------------
@@ -815,6 +887,7 @@ def build_outputs(pages, out_dir, book, photo_dir):
     page_numbers(pages, book)
     lang = detect_language(pages, book)
     quality_report(pages, out_dir, lang[0], book["front_matter"])
+    page_sequence_check(pages, out_dir, photo_dir)
     items = assemble(pages, book)
     tei = render_tei(pages, items, book, lang, photo_dir)
     ET.fromstring(tei.encode("utf-8"))                      # well-formedness check
